@@ -53,9 +53,21 @@ start:
     cmp ebx, CR3_EXPECT
     jne .fail_4
 
-    ; DR6/DR7 reads take a different tail but cover the 3A6/3AA routines
+    ; Check DR6/DR7 write and read paths without depending on reserved bits.
+    mov eax, 0x5
+    mov dr6, eax
     mov ecx, dr6
+    and ecx, 0xf                    ; B0-B3
+    cmp ecx, eax
+    jne .fail_5
+
+    mov eax, 0x100                  ; LE, all breakpoints disabled
+    mov dr7, eax
     mov ecx, dr7
+    and ecx, 0x3ff                  ; enables and exact-match controls
+    cmp ecx, eax
+    jne .fail_5
+
     mov ebx, cr3
     cmp ebx, CR3_EXPECT
     jne .fail_5
