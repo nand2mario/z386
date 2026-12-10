@@ -1,0 +1,102 @@
+Commit b8cd03f807af34d27841386ac7c4f092e742c9a1
+
+Building protected-mode testbench: make obj_dir/Vtb_protected_mode
+Running 94 protected mode test(s)...
+
+PASS alu_load_partial_merge - PASS
+PASS bit_string_reg_index - PASS
+PASS call_gate            - PASS
+FAIL call_gate16_ldt      - FAIL - test reported failure
+FAIL call_gate16_params   - FAIL - test reported failure
+FAIL call_gate_cross      - TIMEOUT
+PASS cli_iopl_gp16        - PASS
+PASS conforming_cpl       - PASS
+FAIL conforming_rpl       - FAIL - test reported failure
+FAIL div_flags_not_cyrix  - FAIL - test reported failure
+FAIL div_zf_386           - FAIL - test reported failure
+FAIL enter_pf_restart     - TIMEOUT
+FAIL esp16_high           - FAIL - test reported failure
+FAIL expand_down_limits   - FAIL - test reported failure
+FAIL far_call_use16_push_pf - FAIL - test reported failure
+PASS flag_chain           - PASS
+FAIL fpu_absent           - TIMEOUT
+PASS fpu_detect           - PASS
+PASS hlt_wakeup_intr_pm   - PASS
+PASS hlt_wakeup_intr_rm   - PASS
+PASS hw_interrupt         - PASS
+FAIL ifetch_page_fault    - TIMEOUT
+PASS instruction_timing   - PASS
+PASS intgate16_errcode_frame - PASS
+PASS intr_pop_esp         - PASS
+FAIL io_bitmap_cpl3       - FAIL - test reported failure
+PASS io_read_prefetch_race - PASS
+FAIL lar_ldt              - FAIL - test reported failure
+FAIL lar_lsl_priv         - FAIL - test reported failure
+PASS lea_sib_disp         - PASS
+PASS load_pf_flags_backup - PASS
+PASS moffs_pf_restart     - PASS
+FAIL mov_dr03_gpr         - FAIL - test reported failure
+FAIL mov_dr_cr3_preserve  - FAIL - test reported failure
+FAIL movss_shadow         - FAIL - test reported failure
+PASS nmi_during_sti_shadow - PASS
+PASS nmi_with_cli         - PASS
+FAIL null_seg_read        - FAIL - test reported failure
+FAIL outer_ret_segs       - FAIL - test reported failure
+PASS partial_load_shift_base - PASS
+PASS pe_llldt_cpl_cache   - PASS
+PASS pe_toggle_redecode   - PASS
+FAIL pf_irq_entry         - TIMEOUT
+PASS pm_hw_interrupt      - PASS
+PASS pm_hw_intr_use16     - PASS
+PASS pm_init              - PASS
+PASS pm_intr_gate_if_clear - PASS
+PASS pm_trap_gate_if_preserve - PASS
+FAIL popss_shadow         - FAIL - test reported failure
+PASS prefetch_flush_loops - PASS
+FAIL push_pf_stack_restart - FAIL - test reported failure
+PASS pushfd_intr_np       - PASS
+PASS real_mode_smoke      - PASS
+PASS rep_scas_intr_high_eip - PASS
+PASS rep_stos_decode      - PASS
+FAIL rep_stos_intr        - FAIL - test reported failure
+PASS rep_stos_pf_precise  - PASS
+PASS rm_pe_transition     - PASS
+PASS seg_load_cpl3        - PASS
+PASS seg_paging           - PASS
+FAIL sgdt_after_dr        - FAIL - test reported failure
+PASS sgdt_sidt_store      - PASS
+PASS shift_dead_slot      - PASS
+FAIL shift_overflow_sticky - FAIL - test reported failure
+PASS sidecar_epoch_wrap   - PASS
+PASS smc_icache_patch_race - PASS
+PASS split_ea_rni_commit  - PASS
+PASS stale_modrm          - PASS
+PASS sti_shadow           - PASS
+PASS store_pf_jcc_successor - PASS
+PASS store_pf_precise     - PASS
+PASS store_pf_reg_successor - PASS
+PASS store_pf_store_successor - PASS
+PASS string_successor_width - PASS
+FAIL task_switch_jmp386   - TIMEOUT
+FAIL task_switch_nested386 - TIMEOUT
+FAIL tf_single_step_rm    - FAIL - test reported failure
+PASS tss286_stack_switch  - PASS
+FAIL tss_t_bit            - TIMEOUT
+PASS v86_gp_int_frame     - PASS
+PASS v86_int_stack_reuse  - PASS
+FAIL v86_io_bitmap_iopl3  - FAIL - test reported failure
+PASS v86_monitor_bounce_stack - PASS
+PASS vipt_alu_fault       - PASS
+PASS vipt_alu_intr        - PASS
+PASS vipt_alu_rm          - PASS
+PASS vipt_load_chain      - PASS
+PASS vipt_load_interlocks - PASS
+PASS vipt_load_widths     - PASS
+PASS vipt_moffs_load      - PASS
+PASS vipt_moffs_page_fault - PASS
+PASS vipt_moffs_seg_fault - PASS
+PASS vipt_rmw_fast        - PASS
+PASS vipt_rmw_fault       - PASS
+
+============================================================
+Summary: 63/94 tests passed (67.0%)

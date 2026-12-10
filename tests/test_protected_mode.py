@@ -16,6 +16,7 @@ import sys
 import subprocess
 import os
 import argparse
+import json
 import struct
 from pathlib import Path
 
@@ -96,6 +97,9 @@ def generate_page_tables(mappings, page_dir_addr=0x0000):
                 pde = generate_page_table_entry(page_tables[pde_idx], 'RW')
                 page_dir[pde_idx] = pde
 
+            if 'U' in flags.upper():
+                page_dir[pde_idx] |= 0x04
+
             # Create PTE
             pt_base = page_tables[pde_idx]
             pte = generate_page_table_entry(physical_addr, flags)
@@ -112,612 +116,32 @@ def generate_page_tables(mappings, page_dir_addr=0x0000):
 # Test Configuration
 #==============================================================================
 
-# Segment descriptor flags:
-# [15:12] = type, [11] = S, [10:9] = DPL, [8] = P, [7] = D_B, [6] = G, [5] = A
-# Data RW:  type=0010, S=1, DPL=00, P=1, D_B=1, G=1, A=1 -> 0x21E0
-# Code RX:  type=1010, S=1, DPL=00, P=1, D_B=1, G=1, A=1 -> 0xA1E0
+# Each JSON filename names a test, and its "asm" field selects the program.
+# Descriptors, selectors and page mappings can use hex strings in numeric fields.
 
-def seg_flags(code=False, dpl=0, db32=True, granularity_4k=True):
-    """Build segment descriptor flags."""
-    flags = 0
-    if code:
-        flags |= 0xA000  # Code, readable (type=1010)
-    else:
-        flags |= 0x2000  # Data, writable (type=0010)
-    flags |= 0x0800      # S=1 (code/data, not system)
-    flags |= (dpl & 3) << 9  # DPL
-    flags |= 0x0100      # P=1 (present)
-    if db32:
-        flags |= 0x0080  # D/B=1 (32-bit)
-    if granularity_4k:
-        flags |= 0x0040  # G=1 (4KB granularity)
-    flags |= 0x0020      # A=1 (accessed)
-    return flags
+def _unhex(v):
+    """Recursively turn "0x.." strings from loaded JSON back into ints."""
+    if isinstance(v, str) and v[:2] == '0x':
+        try:
+            return int(v, 16)
+        except ValueError:
+            return v
+    if isinstance(v, dict):
+        return {k: _unhex(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_unhex(x) for x in v]
+    return v
 
 
-TESTS = {
-    'rm_pe_transition': {
-        'asm': 'rm_pe_transition.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,  # Start with PE=0
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pe_toggle_redecode': {
-        'asm': 'pe_toggle_redecode.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pe_llldt_cpl_cache': {
-        'asm': 'pe_llldt_cpl_cache.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'tss286_stack_switch': {
-        'asm': 'tss286_stack_switch.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'sgdt_sidt_store': {
-        'asm': 'sgdt_sidt_store.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'conforming_cpl': {
-        'asm': 'conforming_cpl.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'intgate16_errcode_frame': {
-        'asm': 'intgate16_errcode_frame.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'mov_dr_cr3_preserve': {
-        'asm': 'mov_dr_cr3_preserve.asm',
-        'start_mode': 'protected',
-        'cr0': 0x80000001,  # PE=1, PG=1
-        'cr3': 0x00005000,  # Page directory NOT at 0 so a CR3 zero-clobber is visible
-        'eip': 0x00000000,
-        'seg_cache': {
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x30000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'ES': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [
-            # (linear_start, physical_start, num_pages, flags)
-            (0x00010000, 0x00010000, 16, 'RW'),  # CS: identity mapped test code
-            (0x20000000, 0x00020000, 1, 'RW'),   # DS page 0: warm access
-            (0x20001000, 0x00040000, 1, 'RW'),   # DS page 1: cold-walk check
-            (0x30000000, 0x00060000, 1, 'RW'),   # SS page
-        ],
-    },
-    'call_gate': {
-        'asm': 'call_gate.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'call_gate_cross': {
-        'asm': 'call_gate_cross.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'real_mode_smoke': {
-        'asm': 'simple_pass.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,  # PE=0, PG=0
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            # CS defaults to code_phys_base>>4 if omitted; pin DS/SS/ES for determinism.
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pm_init': {
-        'asm': 'pm_init.asm',
-        'start_mode': 'protected',
-        'cr0': 0x80000001,  # PE=1, PG=1
-        'cr3': 0x00000000,  # Page directory at physical 0
-        'eip': 0x00000000,  # Start at offset 0 in CS
-        'seg_cache': {
-            # CS.base uses physical code location because prefetch bypasses paging
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x30000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'ES': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [
-            # (linear_start, physical_start, num_pages, flags)
-            (0x00010000, 0x00010000, 16, 'RW'),  # CS: identity mapped test code
-            (0x20000000, 0x00020000, 1, 'RW'),   # DS page for data checks
-            (0x30000000, 0x00060000, 1, 'RW'),   # SS page for stack checks
-        ],
-    },
-    'seg_paging': {
-        'asm': 'seg_paging.asm',
-        'start_mode': 'protected',
-        'cr0': 0x80000001,  # PE=1, PG=1
-        'cr3': 0x00000000,  # Page directory at physical 0
-        'eip': 0x00000000,  # Start at offset 0 in CS
-        'seg_cache': {
-            # CS.base = code physical address (identity mapping) because
-            # prefetch doesn't go through paging yet
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x30000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'ES': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [
-            # (linear_start, physical_start, num_pages, flags)
-            (0x00010000, 0x00010000, 16, 'RW'),   # CS: 64KB (identity mapped)
-            (0x20000000, 0x00020000, 1, 'RW'),    # DS page 0: phys 0x20000
-            (0x20001000, 0x00040000, 1, 'RW'),    # DS page 1: phys 0x40000 (non-contiguous!)
-            (0x20002000, 0x00022000, 62, 'RW'),   # DS pages 2-63
-            (0x30000000, 0x00060000, 16, 'RW'),   # SS: 64KB
-        ],
-    },
-    'hw_interrupt': {
-        'asm': 'hw_interrupt.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'sti_shadow': {
-        'asm': 'sti_shadow.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'movss_shadow': {
-        'asm': 'movss_shadow.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pm_hw_interrupt': {
-        'asm': 'pm_hw_interrupt.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pm_hw_intr_use16': {
-        'asm': 'pm_hw_intr_use16.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'v86_int_stack_reuse': {
-        'asm': 'v86_int_stack_reuse.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'v86_monitor_bounce_stack': {
-        'asm': 'v86_monitor_bounce_stack.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'v86_gp_int_frame': {
-        'asm': 'v86_gp_int_frame.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'fpu_detect': {
-        'asm': 'fpu_detect.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'nmi_with_cli': {
-        'asm': 'nmi_with_cli.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'nmi_during_sti_shadow': {
-        'asm': 'nmi_during_sti_shadow.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pm_intr_gate_if_clear': {
-        'asm': 'pm_intr_gate_if_clear.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'pm_trap_gate_if_preserve': {
-        'asm': 'pm_trap_gate_if_preserve.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'hlt_wakeup_intr_rm': {
-        'asm': 'hlt_wakeup_intr_rm.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-        'continue_on_hlt': True,
-    },
-    'hlt_wakeup_intr_pm': {
-        'asm': 'hlt_wakeup_intr_pm.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-        'continue_on_hlt': True,
-    },
-    'intr_pop_esp': {
-        'asm': 'intr_pop_esp.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-    },
-    'stale_modrm': {
-        'asm': 'stale_modrm.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-        'mem_latency': 5,  # Slow memory to trigger stale modrm bug
-    },
-    'rep_stos_decode': {
-        'asm': 'rep_stos_decode.asm',
-        'start_mode': 'protected',
-        'cr0': 0x00000001,  # PE=1, PG=0
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'seg_cache': {
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'ES': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [],
-    },
-    'rep_scas_intr_high_eip': {
-        'asm': 'rep_scas_intr_high_eip.asm',
-        'start_mode': 'real',
-        'cr0': 0x00000000,
-        'cr3': 0x00000000,
-        'eip': 0x00000000,
-        'initial_selectors': {
-            'DS': 0x0000,
-            'SS': 0x0000,
-            'ES': 0x0000,
-            'FS': 0x0000,
-            'GS': 0x0000,
-        },
-        'd_init': 0,
-        'page_tables': [],
-        'cycles': 30_000,
-    },
-    'prefetch_flush_loops': {
-        'asm': 'prefetch_flush_loops.asm',
-        'start_mode': 'protected',
-        'cr0': 0x80000001,  # PE=1, PG=1
-        'cr3': 0x00000000,  # Page directory at physical 0
-        'eip': 0x00000000,  # Start at offset 0 in CS
-        'seg_cache': {
-            # CS.base = code physical address because prefetch bypasses paging
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x30000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'ES': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [
-            (0x00010000, 0x00010000, 16, 'RW'),  # CS: identity mapped test code
-            (0x20000000, 0x00020000, 1, 'RW'),   # DS page
-            (0x30000000, 0x00060000, 1, 'RW'),   # SS page
-        ],
-    },
-    'instruction_timing': {
-        'asm': 'instruction_timing.asm',
-        'start_mode': 'protected',
-        'cr0': 0x80000001,  # PE=1, PG=1
-        'cr3': 0x00000000,  # Page directory at physical 0
-        'eip': 0x00000000,  # Start at offset 0 in CS
-        'seg_cache': {
-            # CS.base = code physical address because prefetch bypasses paging
-            'CS': {'base': 0x00010000, 'limit': 0xFFFFF, 'flags': seg_flags(code=True)},
-            'DS': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'SS': {'base': 0x30000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            # ES.base == DS.base so rep movs/stos (dest ES:EDI) hits the DS page.
-            'ES': {'base': 0x20000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'FS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-            'GS': {'base': 0x00000000, 'limit': 0xFFFFF, 'flags': seg_flags(code=False)},
-        },
-        'page_tables': [
-            (0x00010000, 0x00010000, 16, 'RW'),  # CS: identity mapped test code
-            (0x20000000, 0x00020000, 1, 'RW'),   # DS+ES page
-            (0x30000000, 0x00060000, 1, 'RW'),   # SS page
-        ],
-    },
-}
+def load_tests(tests_dir):
+    tests = {}
+    for jf in sorted(tests_dir.glob('*.json')):
+        with open(jf) as f:
+            tests[jf.stem] = _unhex(json.load(f))
+    return tests
+
+
+TESTS = load_tests(TESTS_DIR)
 
 
 #==============================================================================
@@ -751,7 +175,7 @@ def build_testbench(verbose=False):
 
 def assemble(asm_file, bin_file, lst_file, verbose=False):
     """Assemble .asm to .bin using NASM."""
-    cmd = ['nasm', '-f', 'bin', '-o', str(bin_file), '-l', str(lst_file), str(asm_file)]
+    cmd = ['nasm', '--before', 'CPU 386', '-f', 'bin', '-o', str(bin_file), '-l', str(lst_file), str(asm_file)]
     if verbose:
         print(f"  Assembling: {' '.join(cmd)}")
     result = subprocess.run(cmd, capture_output=True, text=True)
@@ -797,7 +221,8 @@ def build_memory_image(test_config, code_bin, output_hex, verbose=False):
 
     if verbose:
         print(f"  Code loaded at physical 0x{code_phys_addr:08X} ({len(code_data)} bytes)")
-        print(f"  Page tables at physical 0x00000000")
+        if pt_mappings:
+            print(f"  Page directory at physical 0x{test_config['cr3'] & 0xFFFFF000:08X}")
 
     # Write hex file
     with open(output_hex, 'w') as f:
@@ -827,6 +252,8 @@ def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=Fal
     init_gs = init_selectors.get('GS', 0x0030 if start_protected else 0x0000)
     d_init = test_config.get('d_init', 1 if start_protected else 0)
 
+    cmd.extend(os.environ.get('SIM_PLUSARGS', '').split())
+    cmd.extend(test_config.get('sim_plusargs', []))
     cmd.append(f"+mem={hex_file}")
     cmd.append(f"+cycles={cycles}")
     cmd.append(f"+eip={test_config['eip']}")
@@ -866,7 +293,7 @@ def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=Fal
     if verbose:
         print(f"  Running: {' '.join(cmd[:5])}...")
 
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(cmd, cwd=SCRIPT_DIR, capture_output=True, text=True, timeout=120)
 
     if verbose:
         print(result.stdout)
@@ -875,6 +302,8 @@ def run_simulation(test_name, test_config, hex_file, code_phys_base, verbose=Fal
 
     # Check result
     passed = "TEST PASSED" in result.stdout
+    if result.returncode != 0:
+        raise RuntimeError(f"Simulator exited with status {result.returncode}")
     failed = "TEST FAILED" in result.stdout
     timeout = "TIMEOUT" in result.stdout
 

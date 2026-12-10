@@ -36,6 +36,16 @@ module tb_protected_mode;
     reg         nmi = 0;
     wire        inta;
 
+    // Adapted from z486: a privileged HLT can #GP without actually halting.
+    // Only a macro-instruction that executes HLTS may stop the testbench.
+    reg hlt_halted = 1'b0;
+    always @(posedge clk) begin
+        if (!reset_n || dut.i_pop)
+            hlt_halted <= 1'b0;
+        else if (dut.uc_exec && dut.uc_buscode == z386_pkg::BUSOP_HLTS)
+            hlt_halted <= 1'b1;
+    end
+
     // Instantiate the z386 CPU
     z386 dut (
         .clk(clk),
@@ -78,6 +88,10 @@ module tb_protected_mode;
 
     // Hardware interrupt emulation
     reg [7:0] intr_vector = 8'h20;     // Vector to return on INTA
+    int pf_irq_entry_eip = 32'h300;
+    bit pf_irq_requested = 1'b0;
+    bit pf_irq_entered = 1'b0;
+    bit pf_irq_handler_issued = 1'b0;
     reg       intr_request = 0;        // Pending INTR request from signal port
     reg       nmi_request = 0;         // Pending NMI request from signal port
     int       intr_delay = 0;          // Cycles to delay before asserting intr/nmi
@@ -200,6 +214,9 @@ module tb_protected_mode;
                 if (port == 16'h00E0) begin
                     test_status <= dout[7:0];
                     if (dout[7:0] == 8'h01) begin
+                        if ($test$plusargs("check_pf_irq_entry") &&
+                            !(pf_irq_requested && pf_irq_entered && pf_irq_handler_issued))
+                            $fatal(1, "#PF -> IRQ regression did not exercise the required entry boundary");
                         $display("");
                         $display("========================================");
                         $display("  TEST PASSED!");
@@ -379,6 +396,8 @@ module tb_protected_mode;
         end
 
         // Get max cycles
+        if ($value$plusargs("pf_irq_entry=%d", pf_irq_entry_eip))
+            $display("[TB] #PF handler entry EIP: %08x", pf_irq_entry_eip);
         if ($value$plusargs("cycles=%d", max_cycles))
             $display("[TB] Max cycles: %0d", max_cycles);
         if ($value$plusargs("mem_latency=%d", mem_latency))
@@ -556,6 +575,29 @@ module tb_protected_mode;
             end
 
             // Hardware interrupt signal generation
+            // Leave INTR pending throughout #PF delivery. Exercise this core's
+            // IRQ acceptance before the trap handler's first instruction.
+            if ($test$plusargs("check_pf_irq_entry")) begin
+                if (dut.page_fault && !pf_irq_requested) begin
+                    intr <= 1'b1;
+                    pf_irq_requested <= 1'b1;
+                    $display("[TB] #PF -> IRQ: assert INTR at cycle %0d", cycle);
+                end
+                if (dut.interrupt_entry && pf_irq_requested && !pf_irq_entered) begin
+                    if (pf_irq_handler_issued || dut.CS != 16'h0008 ||
+                        dut.EIP != 32'(pf_irq_entry_eip))
+                        $fatal(1, "IRQ did not preempt #PF at its first instruction: CS:EIP=%04x:%08x",
+                               dut.CS, dut.EIP);
+                    pf_irq_entered <= 1'b1;
+                    $display("[TB] #PF -> IRQ: accepted before handler issue at cycle %0d", cycle);
+                end
+                if (dut.i_pop && dut.CS == 16'h0008 &&
+                    dut.EIP == 32'(pf_irq_entry_eip)) begin
+                    if (!pf_irq_entered)
+                        $fatal(1, "#PF handler issued before the injected IRQ");
+                    pf_irq_handler_issued <= 1'b1;
+                end
+            end
             if (intr_delay > 0) begin
                 intr_delay <= intr_delay - 1;
                 if (intr_delay == 1) begin
@@ -607,7 +649,8 @@ module tb_protected_mode;
             end
 
             // Check for HLT (can be disabled for HLT-wakeup interrupt tests)
-            if (stop_on_hlt && dut.i.opcode == 8'hF4 && instruction_boundary && !prev_instruction_boundary) begin
+            if (stop_on_hlt && dut.i.opcode == 8'hF4 && instruction_boundary && !prev_instruction_boundary &&
+                hlt_halted) begin
                 $display("");
                 $display("========================================");
                 $display("  HLT EXECUTED");
